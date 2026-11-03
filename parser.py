@@ -20,6 +20,7 @@ headers = {
 today = datetime.utcnow().strftime("%Y-%m-%d")
 
 
+
 def to_num(val):
     """Приводит строку/число к int или float; запятую трактует как точку."""
     if val is None:
@@ -56,7 +57,7 @@ def get_litres_data():
         "livelib_avg", "livelib_total",
         "livelib_1", "livelib_2", "livelib_3", "livelib_4", "livelib_5",
     ]
-    result = {k: "" for k in keys}
+    result: dict[str, int | float | str] = {k: "" for k in keys}
     result["litres_status"] = "REQUEST_ERROR"
     result["livelib_status"] = "REQUEST_ERROR"
 
@@ -121,6 +122,50 @@ print(f"LiveLib: status={lit['livelib_status']}")
 # ============================================================
 MYBOOK_RATING_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*\(\s*(\d+)\s*оценк")
 
+def _rating_from_jsonld(soup):
+    """Достаём (ratingValue, ratingCount) из JSON-LD schema.org."""
+    for script in soup.find_all("script", type="application/ld+json"):
+        payload = script.string
+        if not payload:
+            continue
+        try:
+            data = json.loads(payload)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(data, dict) or data.get("@type") != "Book":
+            continue
+        ar = data.get("aggregateRating")
+        if isinstance(ar, dict):
+            rv, rc = ar.get("ratingValue"), ar.get("ratingCount")
+            if rv is not None and rc is not None:
+                try:
+                    return float(rv), int(rc)
+                except (TypeError, ValueError):
+                    pass
+    return None
+
+
+def _rating_from_next_data(soup):
+    """Достаём (rating, votes) из __NEXT_DATA__ (props.pageProps.book.rating)."""
+    tag = soup.find("script", id="__NEXT_DATA__")
+    if not tag or not tag.string:
+        return None
+    try:
+        data = json.loads(tag.string)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    try:
+        book = (data.get("props", {})
+                    .get("pageProps", {})
+                    .get("book", {}) or {})
+        rating = book.get("rating") or {}
+        value, votes = rating.get("rating"), rating.get("votes")
+        if value is not None and votes is not None:
+            return float(value), int(votes)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return None
+
 
 def get_mybook_rating():
     """Возвращает (rating, count, status). При сбое — (0, 0, <причина>)."""
@@ -130,13 +175,27 @@ def get_mybook_rating():
         print(f"[WARN] MyBook request failed: {e}")
         return 0, 0, "REQUEST_ERROR"
 
-    text = BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
+    # BeautifulSoup(bytes) сам подхватит кодировку из <meta charset>,
+    # что устойчивее, чем r.text с автодетектом requests.
+    soup = BeautifulSoup(r.content, "html.parser")
+
+    # 1) JSON-LD (самый стабильный источник)
+    parsed = _rating_from_jsonld(soup)
+    if parsed:
+        return parsed[0], parsed[1], "OK"
+
+    # 2) __NEXT_DATA__
+    parsed = _rating_from_next_data(soup)
+    if parsed:
+        return parsed[0], parsed[1], "OK"
+
+    # 3) Fallback: старый текстовый regex
+    text = soup.get_text(" ", strip=True)
     m = MYBOOK_RATING_RE.search(text)
     if not m:
         return 0, 0, "PARSE_ERROR"
 
     return float(m.group(1).replace(",", ".")), int(m.group(2)), "OK"
-
 
 mb_rating, mb_count, mb_status = get_mybook_rating()
 print(f"MyBook: rating={mb_rating}, count={mb_count}, status={mb_status}")
