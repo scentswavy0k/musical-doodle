@@ -5,6 +5,9 @@ on:
     - cron: '37 3 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   update-gist:
     runs-on: ubuntu-24.04
